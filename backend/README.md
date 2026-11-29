@@ -88,16 +88,16 @@ FastAPI's interactive endpoint descriptions are at
 ## Production deployment
 
 The repository root contains a Render Blueprint in `render.yaml`. The service
-uses `backend` as its root, installs `requirements.txt`, applies
-`python -m alembic upgrade head` as a paid-plan pre-deploy command, starts
-Uvicorn on Render's `$PORT`, and uses `GET /api/health/ready` for readiness.
-Do not put the migration in `startCommand`; multiple service instances could
-try to migrate at the same time.
+uses `backend` as its root, installs `requirements.txt`, starts Uvicorn on
+Render's `$PORT`, and uses `GET /api/health/ready` for readiness. On the free
+plan, run Alembic migrations manually from a trusted local terminal before
+using the service. Do not put migrations in `startCommand`.
 
 Configure `DATABASE_URL`, `JWT_SECRET_KEY`, and `CORS_ORIGINS` in Render's
-environment settings. Use a managed PostgreSQL URL compatible with pg8000,
-keep the database and service in the same region when possible, and use a
-unique generated JWT secret. Production must set `APP_ENV=production`,
+environment settings. For a no-cost portfolio demo, use Neon Free because
+Render Free PostgreSQL expires after 30 days. Use Neon's TLS connection URL
+with pg8000 and a unique generated JWT secret. Set `DATABASE_SSL=true`.
+Production must set `APP_ENV=production`,
 `AUTH_COOKIE_SECURE=true`, and `DATABASE_ECHO=false`. `PORT` is provided by
 Render. Set `DATABASE_SSL=true` so both FastAPI and Alembic use
 certificate-verified TLS. Supported `sslmode=require`, `verify-ca`, and

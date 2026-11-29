@@ -36,7 +36,7 @@ Screenshots will be added after the public deployment is configured.
 | Migrations | Alembic |
 | Authentication | Argon2id password hashes, HS256 JWTs, HttpOnly cookie, CSRF token |
 | Testing | pytest, Vitest, Testing Library, Oxlint, TypeScript |
-| Deployment target | Vercel frontend, Render API, managed PostgreSQL |
+| No-cost deployment target | Vercel Hobby frontend, Render Free API, Neon Free PostgreSQL |
 
 ## Architecture
 
@@ -50,8 +50,8 @@ flowchart LR
     Browser["Browser<br/>React + TypeScript"]
     Vercel["Vercel<br/>static frontend + /api rewrite"]
     Render["Render<br/>FastAPI + SQLAlchemy"]
-    PostgreSQL["Managed PostgreSQL"]
-    Alembic["Alembic migrations<br/>Render pre-deploy"]
+    PostgreSQL["Neon Free PostgreSQL"]
+    Alembic["Alembic migrations<br/>manual one-time/release command"]
 
     Browser -->|"HTTPS, same-origin /api, cookie + CSRF"| Vercel
     Vercel -->|"HTTPS /api/*"| Render
@@ -292,29 +292,29 @@ npm.cmd run build
 ## Production deployment preparation
 
 The checked-in configuration is a template and is **not a live deployment**.
-It targets Vercel for static assets, Render for FastAPI, and a managed
-PostgreSQL provider. Provision accounts/services and verify the actual URLs
-before treating production auth or user isolation as live-tested.
+It targets Vercel Hobby for static assets, Render Free for FastAPI, and Neon
+Free for PostgreSQL. Provision accounts/services and verify the actual URLs
+before treating production auth or user isolation as live-tested. These free
+tiers are suitable for a portfolio demo, not an uptime-guaranteed production
+service.
 
 ### Render backend
 
-1. Provision a managed PostgreSQL database and keep it in the same region as
-   the Render API when possible.
+1. Provision the Neon PostgreSQL database first. Render's free Postgres
+   expires after 30 days, so it is not appropriate for this demo's data.
 2. Create the Render service from `render.yaml` (blueprint root is the
-   repository root). It builds from `backend`, applies Alembic migrations in
-   the pre-deploy command, starts Uvicorn on Render's `$PORT`, and checks
-   `/api/health/ready`.
-3. Configure `DATABASE_URL` with the database provider's connection string.
-The blueprint sets `DATABASE_SSL=true` for certificate-verified TLS.
-Render generates `JWT_SECRET_KEY`; do not copy it into GitHub or Vercel.
+   repository root). It builds from `backend`, starts Uvicorn on Render's
+   `$PORT`, and checks `/api/health/ready`.
+3. Configure `DATABASE_URL` with Neon's TLS connection string. The blueprint
+   sets `DATABASE_SSL=true` for certificate-verified TLS. Render generates
+   `JWT_SECRET_KEY`; do not copy it into GitHub or Vercel.
 4. Set `CORS_ORIGINS` to the exact deployed frontend origin, such as
    `https://jobtrack.vercel.app` (replace this example with the actual domain).
    Leave `AUTH_COOKIE_SECURE=true`, `APP_ENV=production`, and
    `DATABASE_ECHO=false`.
-5. Confirm the Render deployment log shows the migration completing before
-   the web process starts. Render's pre-deploy command requires a paid web
-   service; don't move migrations into the start command, which can run
-   concurrently when multiple instances start.
+5. Apply Alembic migrations manually from a trusted local terminal after
+   configuring the Neon URL; free Render does not support a pre-deploy
+   command. Do not put migrations in `startCommand`.
 
 ### Vercel frontend
 
