@@ -31,7 +31,7 @@ def test_sslmode_url_requires_explicit_tls_and_is_normalized(
 ) -> None:
     monkeypatch.setenv(
         "DATABASE_URL",
-        "postgresql+pg8000://user:password@localhost/jobtrack?sslmode=require",
+        "postgresql://user:password@localhost/jobtrack?sslmode=require&channel_binding=require",
     )
     monkeypatch.setenv("DATABASE_SSL", "false")
     with pytest.raises(RuntimeError, match="set DATABASE_SSL=true"):
@@ -40,6 +40,7 @@ def test_sslmode_url_requires_explicit_tls_and_is_normalized(
     monkeypatch.setenv("DATABASE_SSL", "true")
     normalized = get_database_url()
     assert "sslmode" not in normalized
+    assert "channel_binding" not in normalized
     assert normalized.startswith("postgresql+pg8000://")
 
 

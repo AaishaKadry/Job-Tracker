@@ -2,7 +2,7 @@
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://jobtrack-api.onrender.com/api/:path*"
+      "destination": "https://jobtrack-api-612t.onrender.com/api/:path*"
     },
     {
       "source": "/(.*)",

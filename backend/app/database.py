@@ -34,13 +34,15 @@ def get_database_url() -> str:
                 "DATABASE_URL requests TLS; set DATABASE_SSL=true to enable "
                 "certificate-verified PostgreSQL connections."
             )
-        url = url.set(
-            query={
-                key: value
-                for key, value in url.query.items()
-                if key != "sslmode"
-            }
-        )
+    query = {
+        key: value
+        for key, value in url.query.items()
+        if key not in {"sslmode", "channel_binding"}
+    }
+    url = url.set(
+        drivername="postgresql+pg8000",
+        query=query,
+    )
     return url.render_as_string(hide_password=False)
 
 

@@ -56,8 +56,8 @@ Frontend regression tests run with `npm.cmd test`.
 
 Set the Vercel project root directory to `frontend`, install with `npm ci`,
 build with `npm run build`, and publish `dist`. Keep `VITE_API_BASE_URL` unset
-or empty so API calls stay same-origin. Update the Render hostname in
-`frontend/vercel.json` if the service uses a different URL. Set the exact
+or empty so API calls stay same-origin. The rewrite in `frontend/vercel.json`
+must target the actual Render service URL. Set the exact
 Vercel origin in Render's `CORS_ORIGINS`; do not use wildcard origins.
 
 ## Project structure

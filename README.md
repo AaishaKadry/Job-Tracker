@@ -232,13 +232,13 @@ local processes use [backend/.env.example](./backend/.env.example) and
 | `VITE_API_BASE_URL` | Vercel unset or empty; local `.env` empty | Keep relative same-origin API requests; do not put secrets here. |
 | `PORT` | Set by Render | Uvicorn listens on this port. |
 
-The managed PostgreSQL provider must issue a connection string compatible
-with the pg8000 SQLAlchemy driver. For TLS-enabled URLs, set `DATABASE_SSL=true`;
-the backend uses certificate-verified TLS and normalizes a standard
-`sslmode=require`, `verify-ca`, or `verify-full` query parameter for pg8000.
-Store the complete URL only in Render's secret environment configuration.
-Percent-encode special characters in URL usernames/passwords as required by
-the provider.
+Copy Neon's standard connection string into Render's `DATABASE_URL` secret.
+The backend converts the standard `postgresql://` scheme to the installed
+pg8000 SQLAlchemy driver and removes `sslmode` and `channel_binding` query
+options that pg8000 does not accept directly. With `DATABASE_SSL=true`, it
+establishes TLS using the system certificate store and hostname verification.
+Keep the full URL private, and percent-encode special characters in URL
+usernames/passwords as required by Neon.
 
 ## API documentation
 
@@ -305,9 +305,10 @@ service.
 2. Create the Render service from `render.yaml` (blueprint root is the
    repository root). It builds from `backend`, starts Uvicorn on Render's
    `$PORT`, and checks `/api/health/ready`.
-3. Configure `DATABASE_URL` with Neon's TLS connection string. The blueprint
-   sets `DATABASE_SSL=true` for certificate-verified TLS. Render generates
-   `JWT_SECRET_KEY`; do not copy it into GitHub or Vercel.
+3. Configure `DATABASE_URL` with Neon's standard connection string, copied
+   without sharing it. The blueprint sets `DATABASE_SSL=true`; the app
+   normalizes Neon-only URL options for pg8000 and connects with TLS.
+   Render generates `JWT_SECRET_KEY`; do not copy it into GitHub or Vercel.
 4. Set `CORS_ORIGINS` to the exact deployed frontend origin, such as
    `https://jobtrack.vercel.app` (replace this example with the actual domain).
    Leave `AUTH_COOKIE_SECURE=true`, `APP_ENV=production`, and
@@ -321,9 +322,9 @@ service.
 1. Import the repository into Vercel and set the project root directory to
    `frontend`. Use `npm ci` for install, `npm run build` for build, and `dist`
    for output.
-2. In [frontend/vercel.json](./frontend/vercel.json), replace the API rewrite
-   destination hostname `jobtrack-api.onrender.com` with the exact Render
-   service hostname if it differs.
+2. The API rewrite in [frontend/vercel.json](./frontend/vercel.json) targets
+   `https://jobtrack-api-612t.onrender.com`. Replace it if Render assigns a
+   different service hostname.
 3. Leave `VITE_API_BASE_URL` unset or empty. The browser then calls the
    same-origin `/api` route, which Vercel rewrites to Render. This keeps the
    HttpOnly `SameSite=Lax` cookie first-party in the browser; calling the
@@ -340,8 +341,8 @@ service.
 From PowerShell, check liveness and readiness (replace the hostname):
 
 ```powershell
-Invoke-RestMethod https://jobtrack-api.onrender.com/api/health
-Invoke-RestMethod https://jobtrack-api.onrender.com/api/health/ready
+Invoke-RestMethod https://jobtrack-api-612t.onrender.com/api/health
+Invoke-RestMethod https://jobtrack-api-612t.onrender.com/api/health/ready
 Invoke-WebRequest -UseBasicParsing -Method Head https://jobtrack.vercel.app/
 ```
 

@@ -95,8 +95,11 @@ using the service. Do not put migrations in `startCommand`.
 
 Configure `DATABASE_URL`, `JWT_SECRET_KEY`, and `CORS_ORIGINS` in Render's
 environment settings. For a no-cost portfolio demo, use Neon Free because
-Render Free PostgreSQL expires after 30 days. Use Neon's TLS connection URL
-with pg8000 and a unique generated JWT secret. Set `DATABASE_SSL=true`.
+Render Free PostgreSQL expires after 30 days. Paste Neon's standard
+`postgresql://` connection URL as-is. The database helper changes it to the
+installed pg8000 dialect and removes `sslmode`/`channel_binding` URL options
+that pg8000 does not recognize. `DATABASE_SSL=true` supplies TLS with
+certificate and hostname verification. Use a unique generated JWT secret.
 Production must set `APP_ENV=production`,
 `AUTH_COOKIE_SECURE=true`, and `DATABASE_ECHO=false`. `PORT` is provided by
 Render. Set `DATABASE_SSL=true` so both FastAPI and Alembic use
