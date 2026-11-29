@@ -5,11 +5,11 @@ and Tailwind CSS v4. React Router handles in-app navigation. The UI foundation
 uses local, typed components in the shadcn/ui composition style; these
 components are owned by this project and can be extended in small steps.
 
-The application includes a responsive shell, reusable UI primitives,
-API-backed application management, a drag-and-drop Kanban board, and a real
-dashboard/analytics view. Dashboard metrics, charts, interviews, reminders,
-and activity are loaded from the FastAPI API; the UI does not use mock records
-or hardcoded statistics.
+The application includes registration and login, protected app routes, a
+responsive shell, reusable UI primitives, API-backed business modules, a
+drag-and-drop Kanban board, and a real dashboard/analytics view. Business
+records are loaded from the FastAPI API; the UI does not use mock records or
+hardcoded statistics.
 
 ## Requirements and setup
 
@@ -25,9 +25,10 @@ npm.cmd install
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-Set `VITE_API_BASE_URL` in `frontend\.env` if the backend is not at
-`http://127.0.0.1:8000`. Vite variables prefixed with `VITE_` are included in
-browser code; never place secrets or database credentials there.
+The default `VITE_API_BASE_URL` is empty: the browser calls relative `/api`
+paths, which Vite proxies to `http://127.0.0.1:8000` during development and
+Vercel proxies to Render in production. Do not set a secret or database URL
+in any `VITE_` variable; Vite exposes those values to browser code.
 
 ## Start the frontend
 
@@ -49,6 +50,15 @@ npm.cmd run lint
 ```
 
 The production bundle is written to `dist/`.
+Frontend regression tests run with `npm.cmd test`.
+
+## Vercel deployment
+
+Set the Vercel project root directory to `frontend`, install with `npm ci`,
+build with `npm run build`, and publish `dist`. Keep `VITE_API_BASE_URL` unset
+or empty so API calls stay same-origin. Update the Render hostname in
+`frontend/vercel.json` if the service uses a different URL. Set the exact
+Vercel origin in Render's `CORS_ORIGINS`; do not use wildcard origins.
 
 ## Project structure
 
@@ -58,6 +68,8 @@ The production bundle is written to `dist/`.
 - `src/components/ui/`: reusable buttons, cards, badges, form fields, and
   table primitives.
 - `src/components/feedback/`: consistent empty, loading, and error states.
+- `src/components/auth/`: session bootstrap, auth state, and route guards.
+- `src/pages/AuthPage.tsx`: login and registration forms.
 - `src/pages/`: dashboard, analytics, application, company, interview, and
   reminder pages, plus remaining feature placeholders.
 - `src/components/dashboard/`: reusable dashboard statistic, chart, and summary
@@ -72,12 +84,16 @@ The production bundle is written to `dist/`.
   analytics data.
 - `src/config/navigation.ts`: one navigation definition used by the sidebar.
 - `src/lib/api/client.ts`: typed `fetch` wrapper and shared API error type.
+- `src/lib/api/auth.ts`: login, registration, and current-session calls.
 - `src/index.css`: Tailwind v4 import and semantic design tokens.
 - `components.json`: shadcn/ui-compatible project style and component aliases.
 
 ## Routing and pages
 
-The sidebar links to Dashboard, Applications, Kanban Board, Companies,
+The public routes are `/login` and `/register`; every workspace route is
+protected. The app checks `/api/auth/me` on startup, preserves the requested
+route through login, and returns to login after the API reports an expired or
+revoked session. The sidebar links to Dashboard, Applications, Kanban Board, Companies,
 Interviews, Reminders, Analytics, and Settings. Dashboard and Analytics call
 `GET /api/analytics/dashboard`; application listing and detail routes use their
 corresponding API endpoints. Company directory/detail/edit pages use the
@@ -112,7 +128,8 @@ const response = await apiClient.get<ApiResponse<Company[]>>('/api/companies')
 ```
 
 The client uses the environment-provided base URL, sends browser credentials
-for the planned cookie-based session flow, serializes JSON request bodies, and
+for the HttpOnly JWT cookie, attaches the in-memory CSRF token to state-changing
+requests, serializes JSON request bodies, and
 throws `ApiError` with a stable code, HTTP status, message, and optional
 validation details. Network failures are surfaced as `NETWORK_ERROR`.
 Callers should catch `ApiError` and render the shared error state or

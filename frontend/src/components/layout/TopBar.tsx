@@ -1,7 +1,9 @@
-import { Menu } from 'lucide-react'
-import { useLocation } from 'react-router-dom'
+import { LogOut, Menu } from 'lucide-react'
+import { useLocation, useNavigate } from 'react-router-dom'
+import { useAuth } from '../auth/authContext'
 import { navigationItems } from '../../config/navigation'
 import { Button } from '../ui/Button'
+import { useToast } from '../feedback/useToast'
 
 interface TopBarProps {
   onMenuClick: () => void
@@ -9,6 +11,9 @@ interface TopBarProps {
 
 export function TopBar({ onMenuClick }: TopBarProps) {
   const { pathname } = useLocation()
+  const navigate = useNavigate()
+  const { user, logout } = useAuth()
+  const { showToast } = useToast()
   const currentPage = navigationItems.find(
     (item) => item.to === pathname || (item.to !== '/' && pathname.startsWith(item.to)),
   )
@@ -38,9 +43,30 @@ export function TopBar({ onMenuClick }: TopBarProps) {
           Your job search workspace
         </p>
       </div>
-      <div className="ml-auto hidden items-center gap-2 text-xs text-muted-foreground sm:flex">
-        <span className="size-1.5 rounded-full bg-success" />
-        Your progress, in one place
+      <div className="ml-auto flex items-center gap-2">
+        <span className="hidden max-w-48 truncate text-xs text-muted-foreground sm:inline">
+          {user?.email}
+        </span>
+        <Button
+          aria-label="Log out"
+          onClick={() => {
+            void logout()
+              .then(() => navigate('/login', { replace: true }))
+              .catch((error: unknown) => {
+                showToast({
+                  title: 'Could not log out',
+                  description:
+                    error instanceof Error ? error.message : 'Please try again.',
+                  tone: 'error',
+                })
+              })
+          }}
+          size="icon"
+          title="Log out"
+          variant="ghost"
+        >
+          <LogOut aria-hidden="true" className="size-4" />
+        </Button>
       </div>
     </header>
   )

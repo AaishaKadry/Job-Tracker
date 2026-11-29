@@ -78,6 +78,8 @@ backend.
 
 - Implement registration, password hashing, login, current-session lookup,
   logout, session expiry, secure cookie configuration, and CSRF protection.
+- Sign short-lived JWT access tokens in HttpOnly cookies and validate them
+  against revocable server-side session rows.
 - Add an authentication dependency for protected API routes.
 - Add two-account authorization tests.
 

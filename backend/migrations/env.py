@@ -3,7 +3,7 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
-from app.database import get_database_url
+from app.database import get_database_connect_args, get_database_url
 from app.models import Base
 
 config = context.config
@@ -33,6 +33,7 @@ def run_migrations_online() -> None:
         config.get_section(config.config_ini_section, {}),
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
+        connect_args=get_database_connect_args(),
     )
 
     with connectable.connect() as connection:

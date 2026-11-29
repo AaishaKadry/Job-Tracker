@@ -30,17 +30,21 @@ account or an authenticated session.
 ### Log in
 
 1. User enters email and password.
-2. Backend verifies the password hash and creates a server-side session.
-3. Browser receives the session cookie and opens the dashboard.
+2. Backend verifies the Argon2id password hash, creates a revocable JWT access
+   session, and returns a session-bound CSRF token.
+3. Browser receives the access JWT in an HttpOnly cookie and opens the
+   dashboard or the originally requested page.
 4. Invalid credentials produce a generic authentication error that does not
    reveal whether the email is registered.
 
 ### Log out
 
 1. User selects **Log out**.
-2. Backend invalidates the current session and clears the cookie.
+2. Frontend sends the session-bound CSRF header; backend revokes the session
+   and clears the HttpOnly cookie.
 3. Frontend returns to the login page.
-4. A later request using the old session must fail.
+4. A later request using the old JWT must fail, even if its expiry has not
+   passed.
 
 ## 4. Add an application
 

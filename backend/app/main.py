@@ -1,15 +1,19 @@
-import os
 import logging
+import os
 from pathlib import Path
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Request
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
-from sqlalchemy.exc import SQLAlchemyError
+from fastapi.responses import JSONResponse, Response
+from starlette.middleware.base import RequestResponseEndpoint
 
-from app.api import analytics, applications, companies, interviews, reminders
+from app.api import analytics, applications, auth, companies, interviews, reminders
+from app.database import get_db_session
 from app.errors import ApiError
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
@@ -23,6 +27,8 @@ cors_origins = [
     ).split(",")
     if origin.strip()
 ]
+if "*" in cors_origins:
+    raise RuntimeError("CORS_ORIGINS must not contain '*' when credentials are enabled.")
 
 app = FastAPI(title="JobTrack API")
 app.add_middleware(
@@ -30,10 +36,30 @@ app.add_middleware(
     allow_origins=cors_origins,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-    allow_headers=["*"],
+    allow_headers=["Content-Type", "X-CSRF-Token"],
 )
 
 
+@app.middleware("http")
+async def validate_mutation_origin(
+    request: Request, call_next: RequestResponseEndpoint
+) -> Response:
+    if request.method not in {"GET", "HEAD", "OPTIONS"}:
+        origin = request.headers.get("origin")
+        if origin is not None and origin not in cors_origins:
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "error": {
+                        "code": "ORIGIN_NOT_ALLOWED",
+                        "message": "Requests from this origin are not allowed.",
+                    }
+                },
+            )
+    return await call_next(request)
+
+
+app.include_router(auth.router)
 app.include_router(companies.router)
 app.include_router(applications.router)
 app.include_router(interviews.router)
@@ -113,3 +139,9 @@ async def handle_database_error(_: Request, error: SQLAlchemyError) -> JSONRespo
 @app.get("/api/health", tags=["health"])
 def get_health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.get("/api/health/ready", tags=["health"])
+def get_readiness(session: Session = Depends(get_db_session)) -> dict[str, str]:
+    session.execute(text("SELECT 1"))
+    return {"status": "ok", "database": "ok"}

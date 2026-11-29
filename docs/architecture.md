@@ -35,6 +35,16 @@ served by a web server or hosting platform, while FastAPI runs as an API
 service. Both use environment-specific configuration; secrets are never
 embedded in the frontend bundle.
 
+The deployment target is Vercel for the frontend, Render for FastAPI, and a
+managed PostgreSQL provider. The frontend calls relative `/api` paths: Vite
+proxies them to the local API in development, and Vercel rewrites them to
+Render in production. Keeping the browser-facing request same-origin also
+keeps the HttpOnly `SameSite=Lax` session cookie first-party. Render accepts
+only the exact Vercel origin in `CORS_ORIGINS`, listens on its injected `PORT`,
+and uses `/api/health/ready` to check both process and database availability.
+Alembic migrations run in Render's pre-deploy phase rather than concurrently
+with application startup.
+
 ## 3. Frontend architecture
 
 The frontend is a single-page application built with React, TypeScript, and
@@ -182,10 +192,6 @@ reached Applied. A zero denominator is represented as `null`; the frontend
 displays "Not enough data." The monthly chart includes the current UTC month
 and the preceding eleven months, including zero-count months.
 
-Real authentication is not yet implemented. The current development API
-identity is available only when `APP_ENV=development`; it must be replaced by
-the server-managed session authentication described below before deployment.
-
 Current API conventions:
 
 - `GET` reads; `POST` creates; `PATCH` partially updates; `DELETE` removes.
@@ -204,36 +210,48 @@ Current API conventions:
 - Frontend API calls send the session cookie using browser credentials. The
   API must configure CORS for the exact trusted frontend origin rather than
   allowing arbitrary origins with credentials.
+- `/api/auth/register`, `/api/auth/login`, `/api/auth/me`, and
+  `/api/auth/logout` create, verify, inspect, and revoke user sessions. All
+  other business-resource and analytics routes require the verified user.
 
 ## 7. Authentication and authorization
 
-The planned production MVP uses a server-managed session rather than storing
-an authentication token in browser local storage:
+The API uses Argon2id password hashes and short-lived JWT access tokens in
+server-verified browser cookies:
 
-1. On registration, validate and normalize the email, hash the password using
-   a maintained password-hashing library with Argon2id (or its maintained
-   recommended equivalent), and store the hash.
-2. On login, verify the supplied password against the stored hash.
-3. Generate a cryptographically random, unguessable session token. Store only
-   its hash in the Session table and send the raw token to the browser in a
-   cookie.
-4. Set the cookie as `HttpOnly`, `Secure` in production, and `SameSite` with
-   an appropriate restrictive policy. Set an expiry and rotate or renew
-   sessions only through a deliberate policy.
-5. For each protected request, hash the presented cookie token, find a
-   non-expired session, and derive the user identity on the server.
-6. Logout invalidates the server-side session and clears the browser cookie.
+1. Registration normalizes the email, enforces a 12-character minimum
+   password, hashes it with Argon2id, and stores the user. Database uniqueness
+   prevents duplicate normalized email addresses.
+2. Login uses a generic credential error and verifies the password hash.
+3. The server signs an HS256 JWT with a 30-minute expiry. The token contains
+   the user ID (`sub`) and an opaque session ID (`jti`). The server stores the
+   session ID, owner, expiry, and revocation time in `auth_sessions`.
+4. The JWT is delivered only in an `HttpOnly`, `SameSite=Lax` cookie. The
+   cookie is `Secure` in production; local HTTP development explicitly sets
+   `AUTH_COOKIE_SECURE=false`. The signing key is a backend-only secret.
+5. On each protected API request, FastAPI verifies the signature, algorithm,
+   issuer, and expiry, then confirms that the session row exists, is current,
+   and belongs to the token's subject. The API derives the user ID from this
+   verified token; clients cannot choose an owner ID.
+6. Logout revokes the database session immediately and clears the cookie.
 
-Cookie authentication requires CSRF protection for state-changing requests.
-Use a well-understood CSRF token strategy (for example, a session-bound
-double-submit token) and validate the request origin as an additional
-defense. CORS is not a substitute for CSRF protection. Passwords and tokens
-must never appear in application logs.
+The frontend does not store JWTs in local storage or session storage. It keeps
+only the server-issued CSRF token in memory and requests `/api/auth/me` after a
+reload. State-changing requests include that session-bound token in
+`X-CSRF-Token`; the server validates it before running the endpoint. Exact
+allowed CORS origins and `SameSite=Lax` provide additional browser defenses.
+CORS is not an authorization boundary.
 
-For this API milestone only, a temporary fixed development identity is created
-when `APP_ENV=development`; the identity is disabled otherwise. This
-development mechanism does not authenticate a person and is not safe for
-deployment. Before production, replace it with the session flow above.
+This HttpOnly-cookie approach reduces token theft through JavaScript compared
+with local storage, but browser cookies are sent automatically, so CSRF
+protection is required. An XSS vulnerability can still act as the current
+user. Access tokens expire after 30 minutes and there is no refresh-token
+flow yet; users sign in again after expiry. Session rows provide immediate
+logout/revocation even though the access token itself is a JWT.
+
+Passwords and tokens must never appear in application logs. The previous
+fixed development identity has been removed; there is no unauthenticated
+development-user bypass.
 
 Every query or mutation involving an owned resource is scoped by the current
 server-resolved user's ID. A request containing a valid but foreign application

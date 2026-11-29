@@ -462,7 +462,7 @@ export function KanbanBoardPage() {
         >
           <div
             aria-label="Applications by status. Use the drag handle to move a card."
-            className="grid gap-3 pb-3 sm:grid-flow-col sm:auto-cols-[minmax(280px,1fr)] sm:overflow-x-auto sm:pb-5 xl:auto-cols-[minmax(260px,1fr)] xl:grid-flow-row xl:grid-cols-4 2xl:grid-cols-7"
+            className="grid grid-flow-col auto-cols-[minmax(260px,85vw)] gap-3 overflow-x-auto pb-5 sm:auto-cols-[minmax(280px,1fr)] xl:auto-cols-[minmax(260px,1fr)] xl:grid-flow-row xl:grid-cols-4 2xl:grid-cols-7"
             role="region"
           >
             {applicationStatuses.map((status) => (

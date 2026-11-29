@@ -10,7 +10,8 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.database import get_database_url, get_db_session
 from app.main import app
-from app.models import ApplicationStatusHistory
+from app.models import ApplicationStatusHistory, User
+from app.services.auth import verify_password
 
 
 @pytest.fixture
@@ -35,11 +36,8 @@ def transaction_connection() -> Generator[Connection, None, None]:
 def client(
     transaction_connection: Connection, monkeypatch: pytest.MonkeyPatch
 ) -> Generator[TestClient, None, None]:
-    development_user_id = uuid4()
-    development_user_email = f"api-test-{development_user_id}@localhost"
-    monkeypatch.setenv("APP_ENV", "development")
-    monkeypatch.setenv("DEV_USER_ID", str(development_user_id))
-    monkeypatch.setenv("DEV_USER_EMAIL", development_user_email)
+    monkeypatch.setenv("JWT_SECRET_KEY", "test-only-signing-key-that-is-at-least-32-bytes")
+    monkeypatch.setenv("AUTH_COOKIE_SECURE", "false")
 
     test_session_factory = sessionmaker(
         bind=transaction_connection,
@@ -55,6 +53,15 @@ def client(
     app.dependency_overrides[get_db_session] = override_session
     try:
         with TestClient(app) as test_client:
+            response = test_client.post(
+                "/api/auth/register",
+                json={
+                    "email": f"api-test-{uuid4()}@example.test",
+                    "password": "test-password-for-api",
+                },
+            )
+            assert response.status_code == 201
+            test_client.headers["X-CSRF-Token"] = response.json()["data"]["csrf_token"]
             yield test_client
     finally:
         app.dependency_overrides.pop(get_db_session, None)
@@ -104,6 +111,100 @@ def test_health_endpoint() -> None:
         response = client.get("/api/health")
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
+
+
+def test_readiness_endpoint_checks_database(client: TestClient) -> None:
+    response = client.get("/api/health/ready")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok", "database": "ok"}
+
+
+def test_registration_login_and_logout(client: TestClient) -> None:
+    email = f"auth-flow-{uuid4()}@example.test"
+    password = "long-enough-test-password"
+    registration = client.post(
+        "/api/auth/register", json={"email": email.upper(), "password": password}
+    )
+    assert registration.status_code == 201
+    response_data = registration.json()["data"]
+    assert response_data["user"]["email"] == email
+    assert "password" not in response_data["user"]
+    assert "jobtrack_access" in client.cookies
+    assert "httponly" in registration.headers["set-cookie"].lower()
+    client.headers["X-CSRF-Token"] = response_data["csrf_token"]
+
+    current = client.get("/api/auth/me")
+    assert current.status_code == 200
+    assert current.json()["data"]["user"]["id"] == response_data["user"]["id"]
+
+    duplicate = client.post(
+        "/api/auth/register", json={"email": email, "password": password}
+    )
+    assert duplicate.status_code == 409
+
+    client.post("/api/auth/logout")
+    assert client.get("/api/auth/me").status_code == 401
+    assert client.post("/api/auth/login", json={"email": email, "password": "wrong-password"}).status_code == 401
+
+    login_response = client.post(
+        "/api/auth/login", json={"email": email, "password": password}
+    )
+    assert login_response.status_code == 200
+    client.headers["X-CSRF-Token"] = login_response.json()["data"]["csrf_token"]
+    assert client.get("/api/auth/me").status_code == 200
+
+    logout_response = client.post("/api/auth/logout")
+    assert logout_response.status_code == 200
+    assert client.get("/api/auth/me").status_code == 401
+
+
+def test_registration_hashes_password_and_rejects_weak_input(
+    client: TestClient, transaction_connection: Connection
+) -> None:
+    email = f"password-check-{uuid4()}@example.test"
+    password = "secure test password 123"
+    response = client.post(
+        "/api/auth/register", json={"email": email, "password": password}
+    )
+    assert response.status_code == 201
+    user_id = UUID(response.json()["data"]["user"]["id"])
+    with Session(bind=transaction_connection) as session:
+        user = session.get(User, user_id)
+        assert user is not None
+        assert user.password_hash != password
+        assert user.password_hash.startswith("$argon2")
+        assert verify_password(user.password_hash, password)
+
+    assert client.post(
+        "/api/auth/register",
+        json={"email": f"weak-{uuid4()}@example.test", "password": "short"},
+    ).status_code == 422
+    assert client.post(
+        "/api/auth/register",
+        json={"email": "not-an-email", "password": password},
+    ).status_code == 422
+
+
+def test_login_rejects_malformed_email_as_request_validation(
+    client: TestClient,
+) -> None:
+    response = client.post(
+        "/api/auth/login",
+        json={"email": "not-an-email", "password": "any-password"},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+    assert response.json()["error"]["details"][0]["location"] == ["body", "email"]
+
+
+def test_protected_endpoints_require_a_valid_session(client: TestClient) -> None:
+    client.cookies.clear()
+    client.headers.pop("X-CSRF-Token", None)
+    response = client.get("/api/companies")
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "AUTHENTICATION_REQUIRED"
 
 
 def test_company_crud_and_validation(client: TestClient) -> None:
@@ -371,9 +472,7 @@ def test_deleting_application_removes_its_interviews_and_reminders(
     assert client.delete(f"/api/companies/{company_id}").status_code == 200
 
 
-def test_user_cannot_access_another_users_records(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_user_cannot_access_another_users_records(client: TestClient) -> None:
     company_id = create_company(client)
     application_id = create_application(client, company_id)
     interview = client.post(
@@ -396,29 +495,68 @@ def test_user_cannot_access_another_users_records(
     assert reminder.status_code == 201
     reminder_id = reminder.json()["data"]["id"]
 
-    other_user_id = uuid4()
-    monkeypatch.setenv("DEV_USER_ID", str(other_user_id))
-    monkeypatch.setenv("DEV_USER_EMAIL", f"other-{other_user_id}@localhost")
+    other_user = client.post(
+        "/api/auth/register",
+        json={
+            "email": f"other-{uuid4()}@example.test",
+            "password": "another-secure-test-password",
+        },
+    )
+    assert other_user.status_code == 201
+    client.headers["X-CSRF-Token"] = other_user.json()["data"]["csrf_token"]
     assert client.get("/api/companies").status_code == 200
     assert client.get(f"/api/companies/{company_id}").status_code == 404
     assert client.get(f"/api/applications/{application_id}").status_code == 404
+    assert client.put(
+        f"/api/applications/{application_id}",
+        json={
+            "company_id": str(uuid4()),
+            "job_title": "Unauthorized edit",
+            "status": "applied",
+        },
+    ).status_code == 404
+    assert client.patch(
+        f"/api/applications/{application_id}/status", json={"status": "offer"}
+    ).status_code == 404
+    assert client.delete(f"/api/applications/{application_id}").status_code == 404
+    assert client.put(
+        f"/api/companies/{company_id}", json={"name": "Unauthorized edit"}
+    ).status_code == 404
+    assert client.delete(f"/api/companies/{company_id}").status_code == 404
+    assert client.put(
+        f"/api/interviews/{interview_id}",
+        json={
+            "application_id": str(uuid4()),
+            "scheduled_at": "2030-04-10T09:30:00Z",
+            "interview_type": "Technical",
+        },
+    ).status_code == 404
     assert client.delete(f"/api/interviews/{interview_id}").status_code == 404
     assert client.patch(
         f"/api/reminders/{reminder_id}", json={"is_completed": True}
     ).status_code == 404
+    assert client.delete(f"/api/reminders/{reminder_id}").status_code == 404
     assert client.post(
         "/api/applications",
         json={"company_id": str(company_id), "job_title": "Foreign company"},
     ).status_code == 404
 
 
-def test_development_identity_fails_closed_outside_development(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("APP_ENV", "production")
-    response = client.get("/api/companies")
-    assert response.status_code == 503
-    assert response.json()["error"]["code"] == "AUTHENTICATION_NOT_CONFIGURED"
+def test_state_changing_requests_require_csrf_token(client: TestClient) -> None:
+    client.headers.pop("X-CSRF-Token", None)
+    response = client.post("/api/companies", json={"name": "Blocked by CSRF"})
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "CSRF_VALIDATION_FAILED"
+
+
+def test_state_changing_requests_reject_untrusted_origins(client: TestClient) -> None:
+    response = client.post(
+        "/api/auth/login",
+        headers={"Origin": "https://attacker.example"},
+        json={"email": "victim@example.test", "password": "guessed-password"},
+    )
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "ORIGIN_NOT_ALLOWED"
 
 
 def test_dashboard_analytics_uses_user_records_and_status_history(
@@ -563,15 +701,19 @@ def test_dashboard_empty_data_has_zero_counts_and_null_conversion_rates(
     assert dashboard["latest_activity"] == []
 
 
-def test_dashboard_analytics_is_scoped_to_the_current_user(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_dashboard_analytics_is_scoped_to_the_current_user(client: TestClient) -> None:
     company_id = create_company(client)
     create_application(client, company_id)
 
-    other_user_id = uuid4()
-    monkeypatch.setenv("DEV_USER_ID", str(other_user_id))
-    monkeypatch.setenv("DEV_USER_EMAIL", f"dashboard-{other_user_id}@localhost")
+    other_user = client.post(
+        "/api/auth/register",
+        json={
+            "email": f"dashboard-{uuid4()}@example.test",
+            "password": "another-secure-test-password",
+        },
+    )
+    assert other_user.status_code == 201
+    client.headers["X-CSRF-Token"] = other_user.json()["data"]["csrf_token"]
 
     response = client.get("/api/analytics/dashboard")
     assert response.status_code == 200

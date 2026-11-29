@@ -74,14 +74,18 @@ promoted into scope.
 - **FR-AUTH-03 (MVP):** A registered user can log in with valid credentials.
 - **FR-AUTH-04 (MVP):** A user can log out, after which the current session is
   no longer accepted.
-- **FR-AUTH-05 (MVP):** Passwords are stored only as salted, slow password
-  hashes; plaintext passwords are never stored or logged.
-- **FR-AUTH-06 (MVP):** Protected pages and API operations require an active
-  authenticated session.
+- **FR-AUTH-05 (MVP):** Passwords are stored only as Argon2id salted,
+  intentionally expensive hashes; plaintext passwords are never stored or
+  logged.
+- **FR-AUTH-06 (MVP):** Protected pages and API operations require a valid,
+  unexpired JWT access token in a secure HttpOnly cookie. The backend checks
+  its signature and revocable server-side session on every protected request.
 - **FR-AUTH-07 (MVP):** Requests for one user's records cannot read, change, or
   delete another user's records, including by guessing record identifiers.
 - **FR-AUTH-08 (Later):** A user can request a password reset through a
   verified email workflow.
+- **FR-AUTH-09 (MVP):** Logout revokes the active token session immediately;
+  state-changing cookie-authenticated requests require CSRF validation.
 
 ### 5.2 Job application management
 

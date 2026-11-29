@@ -26,23 +26,25 @@ Set `DATABASE_URL` in `backend\.env`. This project uses the pure-Python
 DATABASE_URL=postgresql+pg8000://jobtrack:YOUR_LOCAL_PASSWORD@127.0.0.1:5432/jobtrack
 ```
 
-Do not commit `.env` or put real credentials in source files. To run the
-temporary development identity, set these local-only values in `.env`:
+Do not commit `.env` or put real credentials in source files. Generate a
+strong JWT signing secret and store it only in `backend\.env`:
 
-```text
-APP_ENV=development
-DEV_USER_ID=00000000-0000-4000-8000-000000000001
-DEV_USER_EMAIL=developer@localhost
+```powershell
+python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
-The fixed development identity is deliberately disabled unless
-`APP_ENV=development`. It is not authentication and must not be enabled in
-production. Do not expose this development API to an untrusted network.
+Copy the printed value into `JWT_SECRET_KEY`. Never use the example file's
+blank value or expose the signing secret to the frontend. For local HTTP
+development, keep `AUTH_COOKIE_SECURE=false`. In production, set
+`AUTH_COOKIE_SECURE=true`, use HTTPS, use a unique secret from a secret
+manager, and set `CORS_ORIGINS` to the exact trusted frontend origins.
+Restart the API after changing `.env` so the process loads the new key.
 
 ## Migrations
 
 Run from the `backend` directory after PostgreSQL is available and `.env` is
-configured:
+configured. The authentication migration creates the revocable JWT-session
+table without changing existing user-owned business records:
 
 ```powershell
 .\.venv\Scripts\python.exe -m alembic upgrade head
@@ -64,11 +66,12 @@ Start Uvicorn from the `backend` directory and leave this terminal running:
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-In another PowerShell terminal:
+In another PowerShell terminal, register at `http://127.0.0.1:5173/register`
+or log in at `http://127.0.0.1:5173/login`. The API rejects protected
+requests unless a valid session cookie is present:
 
 ```powershell
 Invoke-RestMethod http://127.0.0.1:8000/api/health
-Invoke-RestMethod http://127.0.0.1:8000/api/companies
 ```
 
 The test suite uses the configured PostgreSQL database but rolls back its
@@ -82,6 +85,57 @@ Set-Location .\backend
 FastAPI's interactive endpoint descriptions are at
 <http://127.0.0.1:8000/docs>.
 
+## Production deployment
+
+The repository root contains a Render Blueprint in `render.yaml`. The service
+uses `backend` as its root, installs `requirements.txt`, applies
+`python -m alembic upgrade head` as a paid-plan pre-deploy command, starts
+Uvicorn on Render's `$PORT`, and uses `GET /api/health/ready` for readiness.
+Do not put the migration in `startCommand`; multiple service instances could
+try to migrate at the same time.
+
+Configure `DATABASE_URL`, `JWT_SECRET_KEY`, and `CORS_ORIGINS` in Render's
+environment settings. Use a managed PostgreSQL URL compatible with pg8000,
+keep the database and service in the same region when possible, and use a
+unique generated JWT secret. Production must set `APP_ENV=production`,
+`AUTH_COOKIE_SECURE=true`, and `DATABASE_ECHO=false`. `PORT` is provided by
+Render. Set `DATABASE_SSL=true` so both FastAPI and Alembic use
+certificate-verified TLS. Supported `sslmode=require`, `verify-ca`, and
+`verify-full` URL parameters are normalized for pg8000. Never commit
+production credentials or copy the signing key to Vercel.
+
+The Vercel frontend proxies same-origin `/api/*` requests to the Render
+service. This preserves first-party cookie behavior for the HttpOnly
+`SameSite=Lax` access cookie. Replace the hostname in
+`frontend/vercel.json` with the actual Render service hostname, and set
+`CORS_ORIGINS` to the exact Vercel production origin. See the root README for
+the end-to-end deployment and live-authentication checklist.
+
+`GET /api/health` checks process liveness. `GET /api/health/ready` also runs
+`SELECT 1` against PostgreSQL and is the Render readiness check.
+
+## Authentication endpoints
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/api/auth/register` | Create an account and start a session |
+| `POST` | `/api/auth/login` | Verify credentials and start a session |
+| `GET` | `/api/auth/me` | Verify the current session |
+| `POST` | `/api/auth/logout` | Revoke the current session |
+
+Example registration request:
+
+```json
+{
+  "email": "person@example.com",
+  "password": "a-long-unique-passphrase"
+}
+```
+
+The JSON response contains the user summary and CSRF token, but never the JWT.
+The JWT is set in an HttpOnly cookie. The frontend keeps the CSRF token in
+memory and sends it as `X-CSRF-Token` for mutations.
+
 ## API conventions
 
 - Successful responses use a `data` envelope. Errors use an `error` object
@@ -89,10 +143,37 @@ FastAPI's interactive endpoint descriptions are at
 - Creates return `201`; reads and updates return `200`.
 - Deletes return `200` with the deleted resource ID and `deleted: true`.
 - Missing records and records owned by another user both return `404`.
+- Missing, invalid, expired, or revoked authentication returns `401`.
+- Authenticated state-changing requests without a valid CSRF header return `403`.
 - Invalid JSON, IDs, query parameters, and business-rule values return `422`.
 - Database uniqueness/relationship conflicts return `409`; unexpected
   database errors return a safe `500` message.
 - All list and detail queries are scoped to the current user.
+
+## Authentication and browser security
+
+- `POST /api/auth/register` and `POST /api/auth/login` return the account
+  summary and a session-bound CSRF token. The JWT access token is set only in
+  an `HttpOnly`, `SameSite=Lax` cookie; it is not returned in JSON or stored in
+  browser local/session storage.
+- The frontend keeps the CSRF token in memory and sends it as
+  `X-CSRF-Token` on state-changing requests. Reloading calls `GET
+  /api/auth/me` to verify the cookie and obtain a fresh CSRF token.
+- JWTs expire after 30 minutes. Their session ID is checked against the
+  revocable `auth_sessions` table on every protected request, so logout
+  invalidates the session immediately. There is no refresh-token flow; after
+  expiry, the user signs in again.
+- Passwords are hashed with Argon2id through `argon2-cffi`. Registration
+  requires at least 12 characters. Login errors do not reveal whether an email
+  exists.
+- Cookie authentication protects the access token from JavaScript access,
+  but browsers attach cookies automatically. The server therefore validates
+  a session-bound CSRF token on mutations. An XSS flaw could still act as the
+  signed-in user and remains a deployment/security concern.
+- The server allows credentials only for exact `CORS_ORIGINS`; wildcard CORS
+  origins are rejected. CORS is not the authorization boundary: every API
+  dependency resolves a server-verified user and every data operation remains
+  owner-scoped.
 
 Example successful response:
 
@@ -119,9 +200,8 @@ Example error:
 ## Endpoint reference and sample requests
 
 Use the API's interactive documentation for complete request schemas. The
-following examples show the route shapes and important fields. These
-PowerShell examples can be run after starting the API and enabling the local
-development identity.
+following examples show the route shapes and important fields. Protected
+endpoints require a valid browser session.
 
 ### Health
 

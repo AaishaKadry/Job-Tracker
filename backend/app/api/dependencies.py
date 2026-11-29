@@ -1,65 +1,53 @@
-import os
+from datetime import datetime, timezone
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import Depends
+from fastapi import Depends, Request
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database import get_db_session
 from app.errors import ApiError
-from app.models import User
+from app.models import AuthSession, User
+from app.services import auth
+from app.services.auth import ACCESS_TOKEN_COOKIE
 
-DEVELOPMENT_USER_ID = UUID("00000000-0000-4000-8000-000000000001")
-DEVELOPMENT_USER_EMAIL = "developer@localhost"
-DISABLED_PASSWORD_HASH = "!development-only-no-login!"
+
+def _resolve_authenticated_session(
+    request: Request, session: Session
+) -> tuple[User, AuthSession]:
+    token = request.cookies.get(ACCESS_TOKEN_COOKIE)
+    if not token:
+        raise ApiError(401, "AUTHENTICATION_REQUIRED", "Authentication is required.")
+
+    user_id, session_id = auth.decode_access_token(token)
+    now = datetime.now(timezone.utc)
+    auth_session = session.scalar(
+        select(AuthSession).where(
+            AuthSession.id == session_id,
+            AuthSession.user_id == user_id,
+            AuthSession.revoked_at.is_(None),
+            AuthSession.expires_at > now,
+        )
+    )
+    if auth_session is None:
+        raise ApiError(401, "SESSION_EXPIRED", "Your session has expired. Please sign in again.")
+
+    if request.method not in {"GET", "HEAD", "OPTIONS"} and not auth.verify_csrf_token(
+        auth_session.id, request.headers.get("X-CSRF-Token")
+    ):
+        raise ApiError(403, "CSRF_VALIDATION_FAILED", "The request could not be verified.")
+
+    user = session.scalar(select(User).where(User.id == user_id))
+    if user is None:
+        raise ApiError(401, "SESSION_EXPIRED", "Your session has expired. Please sign in again.")
+    request.state.auth_session = auth_session
+    return user, auth_session
 
 
 def get_current_user(
-    session: Session = Depends(get_db_session),
+    request: Request,
+    session: Annotated[Session, Depends(get_db_session)],
 ) -> User:
-    if os.getenv("APP_ENV", "production").lower() != "development":
-        raise ApiError(
-            503,
-            "AUTHENTICATION_NOT_CONFIGURED",
-            "Authentication is not configured. Development identity is disabled.",
-        )
-
-    user_id = UUID(os.getenv("DEV_USER_ID", str(DEVELOPMENT_USER_ID)))
-    email = os.getenv("DEV_USER_EMAIL", DEVELOPMENT_USER_EMAIL).strip().lower()
-    user = session.scalar(select(User).where(User.id == user_id))
-    if user is not None:
-        if user.email.lower() != email:
-            raise ApiError(
-                500,
-                "DEVELOPMENT_USER_CONFIGURATION_ERROR",
-                "DEV_USER_ID is already associated with a different email.",
-            )
-        return user
-
-    user = session.scalar(select(User).where(User.email == email))
-    if user is not None:
-        raise ApiError(
-            500,
-            "DEVELOPMENT_USER_CONFIGURATION_ERROR",
-            "DEV_USER_EMAIL is already associated with a different user ID.",
-        )
-
-    user = User(
-        id=user_id,
-        email=email,
-        password_hash=DISABLED_PASSWORD_HASH,
-    )
-    session.add(user)
-    try:
-        session.commit()
-    except IntegrityError:
-        session.rollback()
-        user = session.scalar(select(User).where(User.id == user_id))
-        if user is None or user.email.lower() != email:
-            raise ApiError(
-                409,
-                "DEVELOPMENT_USER_CONFLICT",
-                "Could not initialize the configured development user.",
-            )
+    user, _ = _resolve_authenticated_session(request, session)
     return user

@@ -22,6 +22,72 @@ class ApiResponse(BaseModel, Generic[T]):
     data: T
 
 
+class RequestSchema(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+def normalize_email(value: str) -> str:
+    normalized = value.strip().lower()
+    local, separator, domain = normalized.partition("@")
+    domain_labels = domain.split(".")
+    valid_local = (
+        bool(local)
+        and len(local) <= 64
+        and not local.startswith(".")
+        and not local.endswith(".")
+        and ".." not in local
+        and all(
+            character.isalnum() or character in ".!#$%&'*+-/=?^_`{|}~"
+            for character in local
+        )
+    )
+    valid_domain = (
+        len(domain) <= 253
+        and len(domain_labels) >= 2
+        and all(
+            label
+            and len(label) <= 63
+            and label[0].isalnum()
+            and label[-1].isalnum()
+            and all(character.isalnum() or character == "-" for character in label)
+            for label in domain_labels
+        )
+    )
+    if not separator or len(normalized) > 320 or not valid_local or not valid_domain:
+        raise ValueError("Enter a valid email address.")
+    return normalized
+
+
+class AuthRegisterRequest(RequestSchema):
+    email: str = Field(min_length=3, max_length=320)
+    password: str = Field(min_length=12, max_length=128)
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: str) -> str:
+        return normalize_email(value)
+
+
+class AuthLoginRequest(RequestSchema):
+    email: str = Field(min_length=3, max_length=320)
+    password: str = Field(min_length=1, max_length=128)
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: str) -> str:
+        return normalize_email(value)
+
+
+class AuthUserRead(BaseModel):
+    id: UUID
+    email: str
+
+
+class AuthSessionRead(BaseModel):
+    user: AuthUserRead
+    csrf_token: str
+
+
 class Pagination(BaseModel):
     page: int
     page_size: int
@@ -32,10 +98,6 @@ class Pagination(BaseModel):
 class PaginatedResponse(BaseModel, Generic[T]):
     data: list[T]
     pagination: Pagination
-
-
-class RequestSchema(BaseModel):
-    model_config = ConfigDict(extra="forbid")
 
 
 class CompanyFields(RequestSchema):
